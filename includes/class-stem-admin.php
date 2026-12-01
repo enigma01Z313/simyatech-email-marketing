@@ -135,11 +135,37 @@ class STEM_Admin {
 						<tr><td>Without an email address</td><td><?php echo esc_html( number_format( $stats['no_email'] ) ); ?></td></tr>
 						<tr><td>Invalid email address</td><td><?php echo esc_html( number_format( $stats['invalid'] ) ); ?></td></tr>
 						<tr><td>Duplicate email address</td><td><?php echo esc_html( number_format( $stats['duplicates'] ) ); ?></td></tr>
+						<tr><td>Banned (Ban Bookly Customers plugin)</td><td><?php echo esc_html( number_format( $stats['banned'] ) ); ?></td></tr>
 						<tr><td>Unsubscribed / bounced / complained (suppressed)</td><td><?php echo esc_html( number_format( $stats['suppressed'] ) ); ?></td></tr>
 						<tr><td><strong>Will receive the newsletter</strong></td><td><strong><?php echo esc_html( number_format( $stats['eligible'] ) ); ?></strong></td></tr>
 					</tbody>
 				</table>
 				<p class="description">Suppression list: <?php echo esc_html( number_format( STEM_Audience::suppressed_count() ) ); ?> addresses in total.</p>
+
+				<h2>Banned customers</h2>
+				<?php $ban_rules = STEM_Bans::rules(); ?>
+				<?php if ( ! $ban_rules['available'] ) : ?>
+					<p style="color:#b32d2e">The Ban Bookly Customers plugin was not detected (table <code><?php echo esc_html( STEM_Bans::ban_table() ); ?></code> is missing), so no customers are skipped as banned.</p>
+				<?php else : ?>
+					<p>
+						Ban list in use: <strong><?php echo esc_html( number_format( $ban_rules['email_rules'] ) ); ?></strong> emails and
+						<strong><?php echo esc_html( number_format( $ban_rules['phone_rules'] ) ); ?></strong> phone numbers<?php echo STEM_Settings::get( 'ban_include_excluded' ) ? ' (including the "Excluded Customers" list)' : ''; ?>.
+						They match <strong><?php echo esc_html( number_format( $stats['banned'] ) ); ?></strong> Bookly customer email addresses, which will not receive the newsletter.
+					</p>
+					<?php if ( $audience['banned'] ) : ?>
+						<details>
+							<summary>Show the <?php echo esc_html( number_format( count( $audience['banned'] ) ) ); ?> excluded addresses</summary>
+							<table class="widefat striped" style="max-width:720px;margin-top:8px">
+								<thead><tr><th>Email</th><th>Why</th></tr></thead>
+								<tbody>
+									<?php foreach ( $audience['banned'] as $banned_email => $ban_reason ) : ?>
+										<tr><td><?php echo esc_html( $banned_email ); ?></td><td><?php echo esc_html( $ban_reason ); ?></td></tr>
+									<?php endforeach; ?>
+								</tbody>
+							</table>
+						</details>
+					<?php endif; ?>
+				<?php endif; ?>
 			<?php endif; ?>
 
 			<?php if ( 'brevo' === $driver->id() ) : ?>
@@ -456,6 +482,23 @@ class STEM_Admin {
 					</tr>
 				</table>
 
+				<h2>Banned customers</h2>
+				<table class="form-table" role="presentation">
+					<tr>
+						<th scope="row">Ban Bookly Customers plugin</th>
+						<td>
+							<p>
+								<?php if ( STEM_Bans::available() ) : ?>
+									Detected. Customers on its ban list (by email or phone) never receive the newsletter.
+								<?php else : ?>
+									<span style="color:#b32d2e">Not detected: its table <code><?php echo esc_html( STEM_Bans::ban_table() ); ?></code> does not exist, so no customers are skipped as banned.</span>
+								<?php endif; ?>
+							</p>
+							<label><input type="checkbox" name="ban_include_excluded" value="1" <?php checked( (int) $s['ban_include_excluded'], 1 ); ?>> Also skip customers on that plugin's "Excluded Customers" list</label>
+						</td>
+					</tr>
+				</table>
+
 				<h2>Weekly schedule</h2>
 				<table class="form-table" role="presentation">
 					<tr>
@@ -577,6 +620,7 @@ class STEM_Admin {
 			'utm_source'         => preg_replace( '/[^A-Za-z0-9_\-]/', '', $text( 'utm_source' ) ),
 			'utm_medium'         => preg_replace( '/[^A-Za-z0-9_\-]/', '', $text( 'utm_medium' ) ),
 			'auto_sync'          => empty( $post['auto_sync'] ) ? 0 : 1,
+			'ban_include_excluded' => empty( $post['ban_include_excluded'] ) ? 0 : 1,
 			'log_delivered'      => empty( $post['log_delivered'] ) ? 0 : 1,
 			'rate_per_hour'      => isset( $post['rate_per_hour'] ) ? max( 1, absint( $post['rate_per_hour'] ) ) : 300,
 			'log_retention_days' => isset( $post['log_retention_days'] ) ? max( 1, absint( $post['log_retention_days'] ) ) : 90,

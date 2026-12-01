@@ -81,13 +81,16 @@ class STEM_Audience {
 			'no_email'   => 0,
 			'invalid'    => 0,
 			'duplicates' => 0,
+			'banned'     => 0,
 			'suppressed' => 0,
 			'eligible'   => 0,
 		);
+		$banned = array(); // email => reason.
 
 		if ( ! self::bookly_available() ) {
 			return array(
 				'contacts' => array(),
+				'banned'   => $banned,
 				'stats'    => $stats,
 			);
 		}
@@ -97,7 +100,7 @@ class STEM_Audience {
 		$columns = $wpdb->get_col( "SHOW COLUMNS FROM {$table}" );
 		$columns = $columns ? $columns : array();
 		$select  = array( 'email' );
-		foreach ( array( 'first_name', 'last_name', 'full_name' ) as $column ) {
+		foreach ( array( 'first_name', 'last_name', 'full_name', 'phone' ) as $column ) {
 			if ( in_array( $column, $columns, true ) ) {
 				$select[] = $column;
 			}
@@ -105,6 +108,7 @@ class STEM_Audience {
 		if ( ! in_array( 'email', $columns, true ) ) {
 			return array(
 				'contacts' => array(),
+				'banned'   => $banned,
 				'stats'    => $stats,
 			);
 		}
@@ -112,6 +116,7 @@ class STEM_Audience {
 		$rows       = $wpdb->get_results( 'SELECT ' . implode( ', ', $select ) . " FROM {$table}", ARRAY_A );
 		$rows       = $rows ? $rows : array();
 		$suppressed = self::suppressed_set();
+		$ban_rules  = STEM_Bans::rules();
 		$contacts   = array();
 
 		$stats['rows'] = count( $rows );
@@ -124,6 +129,18 @@ class STEM_Audience {
 			}
 			if ( ! is_email( $email ) ) {
 				$stats['invalid']++;
+				continue;
+			}
+			if ( isset( $banned[ $email ] ) ) {
+				$stats['duplicates']++;
+				continue;
+			}
+			// Checked before de-duplication: one banned Bookly record bans the address,
+			// even if another record with the same email has a different phone.
+			$ban_reason = STEM_Bans::match( $email, isset( $row['phone'] ) ? $row['phone'] : '', $ban_rules );
+			if ( '' !== $ban_reason ) {
+				$banned[ $email ] = $ban_reason;
+				unset( $contacts[ $email ] );
 				continue;
 			}
 			if ( isset( $contacts[ $email ] ) ) {
@@ -150,10 +167,12 @@ class STEM_Audience {
 			);
 		}
 
+		$stats['banned']   = count( $banned );
 		$stats['eligible'] = count( $contacts );
 
 		return array(
 			'contacts' => array_values( $contacts ),
+			'banned'   => $banned,
 			'stats'    => $stats,
 		);
 	}
@@ -225,12 +244,34 @@ class STEM_Audience {
 
 		update_option( 'stem_last_sync', array( 'time' => time(), 'count' => $sent ), false );
 
-		$stats              = $data['stats'];
-		$stats['processes'] = $processes;
+		// Customers banned after an earlier sync are still in the Brevo list: take them out.
+		$removed = 0;
+		foreach ( array_chunk( array_keys( $data['banned'] ), 150 ) as $chunk ) {
+			$response = STEM_Brevo_Client::request(
+				'POST',
+				'/contacts/lists/' . $list_id . '/contacts/remove',
+				array( 'emails' => $chunk ),
+				array( 'quiet' => true )
+			);
+			// Brevo answers 400 when none of the addresses are in the list, which is fine.
+			if ( $response['ok'] && isset( $response['body']['contacts']['success'] ) && is_array( $response['body']['contacts']['success'] ) ) {
+				$removed += count( $response['body']['contacts']['success'] );
+			}
+		}
+
+		$stats                       = $data['stats'];
+		$stats['processes']          = $processes;
+		$stats['removed_from_brevo'] = $removed;
 
 		return self::sync_result(
 			true,
-			sprintf( 'Sent %d Bookly customers to Brevo list #%d. Brevo imports them in the background, usually within a few minutes.', $sent, $list_id ),
+			sprintf(
+				'Sent %d Bookly customers to Brevo list #%d. %d banned customers were left out%s. Brevo imports contacts in the background, usually within a few minutes.',
+				$sent,
+				$list_id,
+				count( $data['banned'] ),
+				$removed ? sprintf( ' and %d were removed from the Brevo list', $removed ) : ''
+			),
 			$stats
 		);
 	}

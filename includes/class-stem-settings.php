@@ -27,6 +27,7 @@ class STEM_Settings {
 			'utm_source'         => 'newsletter',
 			'utm_medium'         => 'email',
 			'auto_sync'          => 0,
+			'ban_include_excluded' => 0, // Also skip the ban plugin's "Excluded Customers" list.
 			'log_delivered'      => 0,
 			'log_retention_days' => 90,
 			'webhook_secret'     => '',
