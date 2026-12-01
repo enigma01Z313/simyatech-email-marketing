@@ -48,6 +48,32 @@ class STEM_Audience {
 		);
 	}
 
+	/**
+	 * True when sends and syncs are limited to the customers ticked on the Audience page.
+	 */
+	public static function selection_active() {
+		return 'selected' === STEM_Settings::get( 'audience_mode' );
+	}
+
+	/**
+	 * @return array email => true
+	 */
+	public static function selected_set() {
+		$saved = get_option( 'stem_selected_emails', array() );
+		return is_array( $saved ) ? array_fill_keys( $saved, true ) : array();
+	}
+
+	public static function save_selected( array $emails ) {
+		$clean = array();
+		foreach ( $emails as $email ) {
+			$email = strtolower( trim( (string) $email ) );
+			if ( '' !== $email && is_email( $email ) ) {
+				$clean[ $email ] = true;
+			}
+		}
+		update_option( 'stem_selected_emails', array_keys( $clean ), false );
+	}
+
 	public static function is_suppressed( $email ) {
 		global $wpdb;
 		$table = self::suppression_table();
@@ -82,6 +108,7 @@ class STEM_Audience {
 			'invalid'    => 0,
 			'duplicates' => 0,
 			'banned'     => 0,
+			'banned_no_email' => 0,
 			'suppressed' => 0,
 			'eligible'   => 0,
 		);
@@ -89,9 +116,12 @@ class STEM_Audience {
 
 		if ( ! self::bookly_available() ) {
 			return array(
-				'contacts' => array(),
-				'banned'   => $banned,
-				'stats'    => $stats,
+				'contacts'     => array(),
+				'all_contacts' => array(),
+				'not_selected' => array(),
+				'banned'       => $banned,
+				'ban_rules'    => array(),
+				'stats'        => $stats,
 			);
 		}
 		$stats['available'] = true;
@@ -107,9 +137,12 @@ class STEM_Audience {
 		}
 		if ( ! in_array( 'email', $columns, true ) ) {
 			return array(
-				'contacts' => array(),
-				'banned'   => $banned,
-				'stats'    => $stats,
+				'contacts'     => array(),
+				'all_contacts' => array(),
+				'not_selected' => array(),
+				'banned'       => $banned,
+				'ban_rules'    => array(),
+				'stats'        => $stats,
 			);
 		}
 
@@ -121,10 +154,38 @@ class STEM_Audience {
 
 		$stats['rows'] = count( $rows );
 
+		$rule_list = $ban_rules['list'];
+		foreach ( $rule_list as $index => $rule ) {
+			$rule_list[ $index ]['matches']   = 0;
+			$rule_list[ $index ]['customers'] = array();
+		}
+
 		foreach ( $rows as $row ) {
 			$email = strtolower( trim( (string) $row['email'] ) );
+			$phone = isset( $row['phone'] ) ? trim( (string) $row['phone'] ) : '';
+
+			// The ban check runs on every Bookly record, before anything is skipped, so
+			// each ban rule shows the customers it matches even when they have no email.
+			$hits = STEM_Bans::match( $email, $phone, $ban_rules );
+			if ( $hits ) {
+				$name = isset( $row['full_name'] ) ? trim( (string) $row['full_name'] ) : '';
+				if ( '' === $name ) {
+					$name = trim( ( isset( $row['first_name'] ) ? $row['first_name'] : '' ) . ' ' . ( isset( $row['last_name'] ) ? $row['last_name'] : '' ) );
+				}
+				$label = trim( $name . ' — ' . ( '' !== $email ? $email : 'no email' ) . ( '' !== $phone ? ', ' . $phone : '' ), ' —' );
+				foreach ( $hits as $hit ) {
+					$rule_list[ $hit ]['matches']++;
+					if ( count( $rule_list[ $hit ]['customers'] ) < 25 ) {
+						$rule_list[ $hit ]['customers'][] = $label;
+					}
+				}
+			}
+
 			if ( '' === $email ) {
 				$stats['no_email']++;
+				if ( $hits ) {
+					$stats['banned_no_email']++;
+				}
 				continue;
 			}
 			if ( ! is_email( $email ) ) {
@@ -135,11 +196,10 @@ class STEM_Audience {
 				$stats['duplicates']++;
 				continue;
 			}
-			// Checked before de-duplication: one banned Bookly record bans the address,
-			// even if another record with the same email has a different phone.
-			$ban_reason = STEM_Bans::match( $email, isset( $row['phone'] ) ? $row['phone'] : '', $ban_rules );
-			if ( '' !== $ban_reason ) {
-				$banned[ $email ] = $ban_reason;
+			// Before de-duplication: one banned Bookly record bans the address, even if
+			// another record with the same email has a different phone.
+			if ( $hits ) {
+				$banned[ $email ] = STEM_Bans::describe( $ban_rules['list'][ $hits[0] ] );
 				unset( $contacts[ $email ] );
 				continue;
 			}
@@ -167,13 +227,34 @@ class STEM_Audience {
 			);
 		}
 
-		$stats['banned']   = count( $banned );
-		$stats['eligible'] = count( $contacts );
+		// Optional manual selection: only the customers ticked on the Audience page.
+		$all_contacts = array_values( $contacts );
+		$final        = $all_contacts;
+		$not_selected = array();
+		if ( self::selection_active() ) {
+			$selected = self::selected_set();
+			$final    = array();
+			foreach ( $all_contacts as $contact ) {
+				if ( isset( $selected[ $contact['email'] ] ) ) {
+					$final[] = $contact;
+				} else {
+					$not_selected[] = $contact['email'];
+				}
+			}
+		}
+
+		$stats['banned']       = count( $banned );
+		$stats['selection']    = self::selection_active();
+		$stats['not_selected'] = count( $not_selected );
+		$stats['eligible']     = count( $final );
 
 		return array(
-			'contacts' => array_values( $contacts ),
-			'banned'   => $banned,
-			'stats'    => $stats,
+			'contacts'     => $final,
+			'all_contacts' => $all_contacts,
+			'not_selected' => $not_selected,
+			'banned'       => $banned,
+			'ban_rules'    => $rule_list,
+			'stats'        => $stats,
 		);
 	}
 
@@ -196,7 +277,12 @@ class STEM_Audience {
 			return self::sync_result( false, 'Sync skipped: the Bookly customers table was not found. Is Bookly active?' );
 		}
 		if ( ! $data['contacts'] ) {
-			return self::sync_result( false, 'Sync skipped: no eligible Bookly customers found.' );
+			return self::sync_result(
+				false,
+				self::selection_active()
+					? 'Sync skipped: the audience is limited to selected customers and none are selected.'
+					: 'Sync skipped: no eligible Bookly customers found.'
+			);
 		}
 
 		$sent      = 0;
@@ -244,9 +330,17 @@ class STEM_Audience {
 
 		update_option( 'stem_last_sync', array( 'time' => time(), 'count' => $sent ), false );
 
-		// Customers banned after an earlier sync are still in the Brevo list: take them out.
-		$removed = 0;
-		foreach ( array_chunk( array_keys( $data['banned'] ), 150 ) as $chunk ) {
+		// Customers banned (or unticked on the Audience page) after an earlier sync are
+		// still in the Brevo list: take them out. Stops after 20 seconds; the pre-send
+		// check compares the list size, so a partly cleaned list cannot be sent to.
+		$removed   = 0;
+		$to_remove = array_merge( array_keys( $data['banned'] ), $data['not_selected'] );
+		$deadline  = time() + 20;
+		foreach ( array_chunk( $to_remove, 150 ) as $chunk ) {
+			if ( time() > $deadline ) {
+				STEM_Logger::log( 'warning', 'sync', 'Removing unselected contacts from the Brevo list took too long and was stopped. Run the sync again to continue.' );
+				break;
+			}
 			$response = STEM_Brevo_Client::request(
 				'POST',
 				'/contacts/lists/' . $list_id . '/contacts/remove',
@@ -266,10 +360,11 @@ class STEM_Audience {
 		return self::sync_result(
 			true,
 			sprintf(
-				'Sent %d Bookly customers to Brevo list #%d. %d banned customers were left out%s. Brevo imports contacts in the background, usually within a few minutes.',
+				'Sent %d Bookly customers to Brevo list #%d. %d banned customers were left out%s%s. Brevo imports contacts in the background, usually within a few minutes.',
 				$sent,
 				$list_id,
 				count( $data['banned'] ),
+				self::selection_active() ? sprintf( ', %d unselected customers were left out', count( $data['not_selected'] ) ) : '',
 				$removed ? sprintf( ' and %d were removed from the Brevo list', $removed ) : ''
 			),
 			$stats

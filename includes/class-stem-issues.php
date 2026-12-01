@@ -245,7 +245,14 @@ class STEM_Issues {
 		if ( 'scheduled' === $status && $scheduled_for ) {
 			echo ' for ' . esc_html( wp_date( 'D j M Y H:i', $scheduled_for ) );
 		}
-		echo '<br><strong>Sending route:</strong> ' . esc_html( $driver->label() ) . '</p>';
+		echo '<br><strong>Sending route:</strong> ' . esc_html( $driver->label() );
+		echo '<br><strong>Audience:</strong> ';
+		if ( STEM_Audience::selection_active() ) {
+			echo '<span style="color:#996800">only the ' . esc_html( number_format( count( STEM_Audience::selected_set() ) ) ) . ' customers ticked on the <a href="' . esc_url( admin_url( 'admin.php?page=stem-audience' ) ) . '">Audience page</a></span>';
+		} else {
+			echo 'everyone eligible';
+		}
+		echo '</p>';
 
 		if ( in_array( $status, array( 'draft', 'scheduled' ), true ) ) {
 			echo '<p><label for="stem_schedule"><strong>Send time</strong> (' . esc_html( wp_timezone_string() ) . ')</label><br>';

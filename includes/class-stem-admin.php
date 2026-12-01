@@ -17,7 +17,7 @@ class STEM_Admin {
 		add_action( 'admin_notices', array( __CLASS__, 'render_notices' ) );
 		add_action( 'admin_init', array( 'STEM_Queue', 'ensure_cron' ) );
 
-		foreach ( array( 'save_settings', 'test_connection', 'register_webhook', 'sync', 'clear_logs', 'run_queue' ) as $action ) {
+		foreach ( array( 'save_settings', 'save_audience', 'test_connection', 'register_webhook', 'sync', 'clear_logs', 'run_queue' ) as $action ) {
 			add_action( 'admin_post_stem_' . $action, array( __CLASS__, 'handle_' . $action ) );
 		}
 	}
@@ -28,6 +28,7 @@ class STEM_Admin {
 	}
 
 	public static function menu_late() {
+		add_submenu_page( 'stem', 'Newsletter audience', 'Audience', self::CAP, 'stem-audience', array( __CLASS__, 'page_audience' ) );
 		add_submenu_page( 'stem', 'Newsletter logs', 'Logs', self::CAP, 'stem-logs', array( __CLASS__, 'page_logs' ) );
 		add_submenu_page( 'stem', 'Newsletter settings', 'Settings', self::CAP, 'stem-settings', array( __CLASS__, 'page_settings' ) );
 	}
@@ -137,9 +138,17 @@ class STEM_Admin {
 						<tr><td>Duplicate email address</td><td><?php echo esc_html( number_format( $stats['duplicates'] ) ); ?></td></tr>
 						<tr><td>Banned (Ban Bookly Customers plugin)</td><td><?php echo esc_html( number_format( $stats['banned'] ) ); ?></td></tr>
 						<tr><td>Unsubscribed / bounced / complained (suppressed)</td><td><?php echo esc_html( number_format( $stats['suppressed'] ) ); ?></td></tr>
+						<?php if ( ! empty( $stats['selection'] ) ) : ?>
+							<tr><td>Not selected on the Audience page</td><td><?php echo esc_html( number_format( $stats['not_selected'] ) ); ?></td></tr>
+						<?php endif; ?>
 						<tr><td><strong>Will receive the newsletter</strong></td><td><strong><?php echo esc_html( number_format( $stats['eligible'] ) ); ?></strong></td></tr>
 					</tbody>
 				</table>
+				<?php if ( ! empty( $stats['selection'] ) ) : ?>
+					<p style="color:#996800"><strong>Limited audience is on:</strong> sends and Brevo syncs only include the customers ticked on the <a href="<?php echo esc_url( admin_url( 'admin.php?page=stem-audience' ) ); ?>">Audience page</a>.</p>
+				<?php else : ?>
+					<p>To try a send on a few people first, pick them on the <a href="<?php echo esc_url( admin_url( 'admin.php?page=stem-audience' ) ); ?>">Audience page</a>.</p>
+				<?php endif; ?>
 				<p class="description">Suppression list: <?php echo esc_html( number_format( STEM_Audience::suppressed_count() ) ); ?> addresses in total.</p>
 
 				<h2>Banned customers</h2>
@@ -148,13 +157,44 @@ class STEM_Admin {
 					<p style="color:#b32d2e">The Ban Bookly Customers plugin was not detected (table <code><?php echo esc_html( STEM_Bans::ban_table() ); ?></code> is missing), so no customers are skipped as banned.</p>
 				<?php else : ?>
 					<p>
-						Ban list in use: <strong><?php echo esc_html( number_format( $ban_rules['email_rules'] ) ); ?></strong> emails and
-						<strong><?php echo esc_html( number_format( $ban_rules['phone_rules'] ) ); ?></strong> phone numbers<?php echo STEM_Settings::get( 'ban_include_excluded' ) ? ' (including the "Excluded Customers" list)' : ''; ?>.
-						They match <strong><?php echo esc_html( number_format( $stats['banned'] ) ); ?></strong> Bookly customer email addresses, which will not receive the newsletter.
+						Ban list in use: <strong><?php echo esc_html( number_format( count( $ban_rules['list'] ) ) ); ?></strong> rows
+						(<?php echo esc_html( number_format( $ban_rules['email_rules'] ) ); ?> emails, <?php echo esc_html( number_format( $ban_rules['phone_rules'] ) ); ?> phone numbers<?php echo $ban_rules['unknown_rules'] ? ', ' . esc_html( number_format( $ban_rules['unknown_rules'] ) ) . ' not readable' : ''; ?>)<?php echo STEM_Settings::get( 'ban_include_excluded' ) ? ', including the "Excluded Customers" list' : ''; ?>.
+						They exclude <strong><?php echo esc_html( number_format( $stats['banned'] ) ); ?></strong> Bookly customer email addresses from the newsletter.
+						<?php if ( $stats['banned_no_email'] ) : ?>
+							Another <?php echo esc_html( number_format( $stats['banned_no_email'] ) ); ?> banned Bookly records have no email address, so there is nothing to send to them.
+						<?php endif; ?>
 					</p>
+
+					<table class="widefat striped" style="max-width:980px">
+						<thead><tr><th style="width:40px">#</th><th style="width:80px">List</th><th style="width:70px">Type</th><th style="width:220px">Value</th><th style="width:90px">Bookly records</th><th>Matched customers</th></tr></thead>
+						<tbody>
+							<?php foreach ( $audience['ban_rules'] as $rule_index => $rule ) : ?>
+								<tr>
+									<td><?php echo (int) $rule_index + 1; ?></td>
+									<td><?php echo esc_html( $rule['source'] ); ?></td>
+									<td><?php echo esc_html( $rule['kind'] ); ?></td>
+									<td style="word-break:break-all"><?php echo esc_html( $rule['value'] ); ?></td>
+									<td><?php echo esc_html( number_format( $rule['matches'] ) ); ?></td>
+									<td>
+										<?php if ( 'unknown' === $rule['kind'] ) : ?>
+											<span style="color:#b32d2e">Not an email and has no digits, so it cannot be matched.</span>
+										<?php elseif ( ! $rule['matches'] ) : ?>
+											<span style="color:#996800">No Bookly customer has this <?php echo esc_html( $rule['kind'] ); ?>.</span>
+										<?php else : ?>
+											<?php echo esc_html( implode( '; ', $rule['customers'] ) ); ?>
+											<?php if ( $rule['matches'] > count( $rule['customers'] ) ) : ?>
+												… and <?php echo esc_html( number_format( $rule['matches'] - count( $rule['customers'] ) ) ); ?> more
+											<?php endif; ?>
+										<?php endif; ?>
+									</td>
+								</tr>
+							<?php endforeach; ?>
+						</tbody>
+					</table>
+
 					<?php if ( $audience['banned'] ) : ?>
-						<details>
-							<summary>Show the <?php echo esc_html( number_format( count( $audience['banned'] ) ) ); ?> excluded addresses</summary>
+						<details style="margin-top:10px">
+							<summary>Show the<?php echo esc_html( number_format( count( $audience['banned'] ) ) ); ?> excluded addresses</summary>
 							<table class="widefat striped" style="max-width:720px;margin-top:8px">
 								<thead><tr><th>Email</th><th>Why</th></tr></thead>
 								<tbody>
@@ -269,6 +309,202 @@ class STEM_Admin {
 		STEM_Queue::process();
 		self::notice( 'success', 'Queue run finished. See Logs for the result of each email.' );
 		self::back();
+	}
+
+	// ------------------------------------------------------------------
+	// Audience selection
+	// ------------------------------------------------------------------
+
+	public static function page_audience() {
+		if ( ! current_user_can( self::CAP ) ) {
+			return;
+		}
+		$data     = STEM_Audience::get_customers();
+		$selected = STEM_Audience::selected_set();
+		$active   = STEM_Audience::selection_active();
+
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only filters.
+		$search = isset( $_GET['s'] ) ? strtolower( sanitize_text_field( wp_unslash( $_GET['s'] ) ) ) : '';
+		$view   = isset( $_GET['view'] ) ? sanitize_key( $_GET['view'] ) : 'all';
+		$page   = isset( $_GET['paged'] ) ? max( 1, absint( $_GET['paged'] ) ) : 1;
+		// phpcs:enable
+
+		$selected_eligible = 0;
+		$rows              = array();
+		foreach ( $data['all_contacts'] as $contact ) {
+			$is_selected = isset( $selected[ $contact['email'] ] );
+			if ( $is_selected ) {
+				$selected_eligible++;
+			}
+			if ( ( 'selected' === $view && ! $is_selected ) || ( 'unselected' === $view && $is_selected ) ) {
+				continue;
+			}
+			$name = trim( $contact['first_name'] . ' ' . $contact['last_name'] );
+			if ( '' !== $search && false === strpos( $contact['email'], $search ) && false === strpos( strtolower( $name ), $search ) ) {
+				continue;
+			}
+			$rows[] = array( $contact['email'], $name, $is_selected );
+		}
+
+		$per_page = 100;
+		$total    = count( $rows );
+		$pages    = max( 1, (int) ceil( $total / $per_page ) );
+		$page     = min( $page, $pages );
+		$rows     = array_slice( $rows, ( $page - 1 ) * $per_page, $per_page );
+		$base     = add_query_arg(
+			array_filter(
+				array(
+					'page' => 'stem-audience',
+					's'    => $search,
+					'view' => 'all' === $view ? '' : $view,
+				)
+			),
+			admin_url( 'admin.php' )
+		);
+		?>
+		<div class="wrap">
+			<h1>Newsletter audience</h1>
+			<p>
+				Choose who a send or a Brevo sync includes. Use this to try the newsletter on a few customers before sending to everyone.
+				Banned, unsubscribed and invalid addresses are never listed here because they are never emailed.
+			</p>
+			<?php if ( ! $data['stats']['available'] ) : ?>
+				<p style="color:#b32d2e">The Bookly customers table was not found. Is Bookly installed and active?</p>
+			<?php endif; ?>
+
+			<form method="get" style="margin:12px 0">
+				<input type="hidden" name="page" value="stem-audience">
+				<select name="view">
+					<option value="all" <?php selected( $view, 'all' ); ?>>All customers</option>
+					<option value="selected" <?php selected( $view, 'selected' ); ?>>Selected only</option>
+					<option value="unselected" <?php selected( $view, 'unselected' ); ?>>Not selected only</option>
+				</select>
+				<input type="search" name="s" placeholder="Name or email" value="<?php echo esc_attr( $search ); ?>">
+				<button class="button">Filter</button>
+				<a class="button-link" style="margin-left:8px" href="<?php echo esc_url( admin_url( 'admin.php?page=stem-audience' ) ); ?>">Reset</a>
+			</form>
+
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<input type="hidden" name="action" value="stem_save_audience">
+				<input type="hidden" name="return" value="<?php echo esc_attr( add_query_arg( 'paged', $page, $base ) ); ?>">
+				<?php wp_nonce_field( 'stem_save_audience' ); ?>
+
+				<div style="background:#fff;border:1px solid #c3c4c7;padding:12px 16px;max-width:860px;margin-bottom:12px">
+					<label style="display:block;margin-bottom:6px">
+						<input type="radio" name="audience_mode" value="all" <?php checked( ! $active ); ?>>
+						<strong>Everyone</strong> — all <?php echo esc_html( number_format( count( $data['all_contacts'] ) ) ); ?> eligible customers (the ticks below are ignored)
+					</label>
+					<label style="display:block">
+						<input type="radio" name="audience_mode" value="selected" <?php checked( $active ); ?>>
+						<strong>Only the ticked customers</strong> — currently <?php echo esc_html( number_format( $selected_eligible ) ); ?> selected
+					</label>
+				</div>
+
+				<p>
+					<button class="button button-primary" name="op" value="save">Save</button>
+					<button class="button" name="op" value="select_all" onclick="return confirm('Tick every eligible customer? You can then untick the ones to leave out.');">Tick everyone</button>
+					<button class="button" name="op" value="clear" onclick="return confirm('Untick every customer?');">Untick everyone</button>
+					<span class="description" style="margin-left:8px">"Save" stores the mode and the ticks on this page. Ticks on other pages are kept.</span>
+				</p>
+
+				<table class="widefat striped" style="max-width:860px">
+					<thead>
+						<tr>
+							<td style="width:30px"><input type="checkbox" id="stem_toggle_all" title="Tick or untick everyone on this page"></td>
+							<th>Email</th>
+							<th>Name</th>
+						</tr>
+					</thead>
+					<tbody>
+					<?php if ( ! $rows ) : ?>
+						<tr><td colspan="3">No customers match.</td></tr>
+					<?php endif; ?>
+					<?php foreach ( $rows as $row ) : ?>
+						<tr>
+							<td>
+								<input type="hidden" name="visible[]" value="<?php echo esc_attr( $row[0] ); ?>">
+								<input type="checkbox" class="stem-pick" name="picked[]" value="<?php echo esc_attr( $row[0] ); ?>" <?php checked( $row[2] ); ?>>
+							</td>
+							<td><?php echo esc_html( $row[0] ); ?></td>
+							<td><?php echo esc_html( $row[1] ); ?></td>
+						</tr>
+					<?php endforeach; ?>
+					</tbody>
+				</table>
+
+				<p>
+					<button class="button button-primary" name="op" value="save">Save</button>
+					<span style="margin-left:12px">
+						<?php echo esc_html( number_format( $total ) ); ?> customers shown.
+						<?php if ( $page > 1 ) : ?>
+							<a class="button" href="<?php echo esc_url( add_query_arg( 'paged', $page - 1, $base ) ); ?>">&larr; Previous</a>
+						<?php endif; ?>
+						Page <?php echo (int) $page; ?> of <?php echo (int) $pages; ?>
+						<?php if ( $page < $pages ) : ?>
+							<a class="button" href="<?php echo esc_url( add_query_arg( 'paged', $page + 1, $base ) ); ?>">Next &rarr;</a>
+						<?php endif; ?>
+					</span>
+				</p>
+				<p class="description">Save before moving to another page, or the ticks you changed on this page are lost.</p>
+			</form>
+			<script>
+			( function () {
+				var toggle = document.getElementById( 'stem_toggle_all' );
+				if ( ! toggle ) { return; }
+				toggle.addEventListener( 'change', function () {
+					document.querySelectorAll( '.stem-pick' ).forEach( function ( box ) { box.checked = toggle.checked; } );
+				} );
+			} )();
+			</script>
+		</div>
+		<?php
+	}
+
+	public static function handle_save_audience() {
+		self::guard( 'stem_save_audience' );
+		$post = wp_unslash( $_POST ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified in guard().
+
+		$op   = isset( $post['op'] ) ? sanitize_key( $post['op'] ) : 'save';
+		$mode = isset( $post['audience_mode'] ) && 'selected' === $post['audience_mode'] ? 'selected' : 'all';
+		STEM_Settings::update( array( 'audience_mode' => $mode ) );
+
+		$selected = STEM_Audience::selected_set();
+		if ( 'select_all' === $op ) {
+			$data     = STEM_Audience::get_customers();
+			$selected = array();
+			foreach ( $data['all_contacts'] as $contact ) {
+				$selected[ $contact['email'] ] = true;
+			}
+		} elseif ( 'clear' === $op ) {
+			$selected = array();
+		} else {
+			$visible = isset( $post['visible'] ) && is_array( $post['visible'] ) ? array_map( 'strtolower', array_map( 'strval', $post['visible'] ) ) : array();
+			$picked  = isset( $post['picked'] ) && is_array( $post['picked'] ) ? array_map( 'strtolower', array_map( 'strval', $post['picked'] ) ) : array();
+			foreach ( $visible as $email ) {
+				unset( $selected[ $email ] );
+			}
+			foreach ( array_intersect( $picked, $visible ) as $email ) {
+				$selected[ $email ] = true;
+			}
+		}
+		STEM_Audience::save_selected( array_keys( $selected ) );
+
+		$count = count( STEM_Audience::selected_set() );
+		STEM_Logger::log(
+			'info',
+			'settings',
+			sprintf( 'Audience saved by %s: %s, %d customers ticked.', wp_get_current_user()->user_login, 'selected' === $mode ? 'only ticked customers' : 'everyone', $count )
+		);
+		self::notice(
+			'selected' === $mode ? 'warning' : 'success',
+			'selected' === $mode
+				? sprintf( 'Saved. Sends and Brevo syncs are now limited to the %d ticked customers.', $count )
+				: 'Saved. Sends and Brevo syncs include everyone eligible.'
+		);
+
+		$return = isset( $post['return'] ) ? esc_url_raw( (string) $post['return'] ) : '';
+		wp_safe_redirect( '' !== $return ? $return : admin_url( 'admin.php?page=stem-audience' ) );
+		exit;
 	}
 
 	// ------------------------------------------------------------------

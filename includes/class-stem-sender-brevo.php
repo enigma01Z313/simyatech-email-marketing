@@ -43,7 +43,35 @@ class STEM_Sender_Brevo extends STEM_Sender {
 		} else {
 			$checks[] = array( 'ok', sprintf( '%s is authenticated in Brevo.', $domain ) );
 		}
-		$checks[] = array( 'ok', 'Recipients: the Brevo list selected in Settings. Sync Bookly customers before sending.' );
+		if ( ! STEM_Audience::selection_active() ) {
+			$checks[] = array( 'ok', 'Recipients: the Brevo list selected in Settings. Sync Bookly customers before sending.' );
+			return $checks;
+		}
+
+		// Brevo sends to everyone in the list, so with a limited audience the list
+		// must not hold more contacts than are selected.
+		$list_id  = (int) STEM_Settings::get( 'list_id' );
+		$audience = STEM_Audience::get_customers();
+		$selected = (int) $audience['stats']['eligible'];
+		$response = STEM_Brevo_Client::request( 'GET', '/contacts/lists/' . $list_id, null, array( 'quiet' => true ) );
+		$in_list  = null;
+		if ( $response['ok'] ) {
+			foreach ( array( 'totalSubscribers', 'uniqueSubscribers' ) as $field ) {
+				if ( isset( $response['body'][ $field ] ) ) {
+					$in_list = (int) $response['body'][ $field ];
+					break;
+				}
+			}
+		}
+		if ( $selected < 1 ) {
+			$checks[] = array( 'error', 'The audience is limited to selected customers and none are selected.' );
+		} elseif ( null === $in_list ) {
+			$checks[] = array( 'error', sprintf( 'The audience is limited to %d selected customers, but the size of Brevo list #%d could not be read, so sending is blocked.', $selected, $list_id ) );
+		} elseif ( $in_list > $selected ) {
+			$checks[] = array( 'error', sprintf( 'The audience is limited to %d selected customers, but Brevo list #%d holds %d contacts. Run the sync again (it removes the others) or use an empty list.', $selected, $list_id, $in_list ) );
+		} else {
+			$checks[] = array( 'ok', sprintf( 'Recipients: %d selected customers; Brevo list #%d holds %d contacts.', $selected, $list_id, $in_list ) );
+		}
 		return $checks;
 	}
 

@@ -26,6 +26,7 @@ class STEM_Settings {
 			'send_time'          => '09:00',
 			'utm_source'         => 'newsletter',
 			'utm_medium'         => 'email',
+			'audience_mode'      => 'all', // all | selected (see the Audience page).
 			'auto_sync'          => 0,
 			'ban_include_excluded' => 0, // Also skip the ban plugin's "Excluded Customers" list.
 			'log_delivered'      => 0,

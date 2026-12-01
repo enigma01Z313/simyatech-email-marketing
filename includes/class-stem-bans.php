@@ -8,6 +8,7 @@
  *   {prefix}simyatech_exclude_customers  same columns ("Excluded Customers")
  *
  * We only read those tables; the plugin itself is never modified.
+ * Every row is kept as a rule and reported, including rows that match nobody.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -15,8 +16,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class STEM_Bans {
-
-	const MIN_PHONE_DIGITS = 7;
 
 	public static function ban_table() {
 		global $wpdb;
@@ -61,57 +60,74 @@ class STEM_Bans {
 	}
 
 	/**
-	 * Load the rules once per call site.
+	 * Load every rule.
 	 *
-	 * @return array { emails: set, stems: set, phones: set, email_rules: int, phone_rules: int, available: bool }
+	 * The ban plugin sets "type" with is_numeric(), so a phone typed with spaces,
+	 * dashes or brackets is saved as an email. The value decides here instead:
+	 * anything with an @ is an email, anything else with digits is a phone.
+	 *
+	 * @return array {
+	 *     available: bool,
+	 *     list: array[] each { source, kind (email|phone|unknown), value },
+	 *     emails / stems / phones: lookup => rule indexes,
+	 *     email_rules / phone_rules / unknown_rules: int
+	 * }
 	 */
 	public static function rules() {
 		global $wpdb;
 
 		$rules = array(
-			'available'   => self::available(),
-			'emails'      => array(),
-			'stems'       => array(),
-			'phones'      => array(),
-			'email_rules' => 0,
-			'phone_rules' => 0,
+			'available'     => self::available(),
+			'list'          => array(),
+			'emails'        => array(),
+			'stems'         => array(),
+			'phones'        => array(),
+			'email_rules'   => 0,
+			'phone_rules'   => 0,
+			'unknown_rules' => 0,
 		);
 
 		$tables = array();
 		if ( $rules['available'] ) {
-			$tables[] = self::ban_table();
+			$tables['Banned'] = self::ban_table();
 		}
 		if ( STEM_Settings::get( 'ban_include_excluded' ) && self::table_exists( self::exclude_table() ) ) {
-			$tables[] = self::exclude_table();
+			$tables['Excluded'] = self::exclude_table();
 		}
 
-		foreach ( $tables as $table ) {
-			$rows = $wpdb->get_results( "SELECT type, value FROM {$table}" );
+		foreach ( $tables as $source => $table ) {
+			$rows = $wpdb->get_results( "SELECT type, value FROM {$table} ORDER BY id ASC" );
 			foreach ( (array) $rows as $row ) {
 				$value = trim( (string) $row->value );
-				if ( '' === $value ) {
-					continue;
-				}
+				$index = count( $rules['list'] );
+				$kind  = 'unknown';
 
-				// Trust the content over the type flag: anything with an @ is an email.
-				if ( false !== strpos( $value, '@' ) || 1 !== (int) $row->type ) {
-					$email                             = strtolower( $value );
-					$rules['emails'][ $email ]         = true;
-					$rules['stems'][ self::email_stem( $email ) ] = true;
+				if ( false !== strpos( $value, '@' ) ) {
+					$kind                                         = 'email';
+					$email                                        = strtolower( $value );
+					$rules['emails'][ $email ][]                  = $index;
+					$rules['stems'][ self::email_stem( $email ) ][] = $index;
 					$rules['email_rules']++;
-					continue;
+				} else {
+					$digits = self::normalize_phone( $value );
+					if ( '' !== $digits ) {
+						$kind                         = 'phone';
+						$rules['phones'][ $digits ][] = $index;
+						// A rule saved with a country code must also match a number stored without one.
+						if ( strlen( $digits ) > 10 ) {
+							$rules['phones'][ substr( $digits, -10 ) ][] = $index;
+						}
+						$rules['phone_rules']++;
+					} else {
+						$rules['unknown_rules']++;
+					}
 				}
 
-				$digits = self::normalize_phone( $value );
-				if ( strlen( $digits ) < self::MIN_PHONE_DIGITS ) {
-					continue; // Too short to match safely.
-				}
-				$rules['phones'][ $digits ] = true;
-				// A rule saved with a country code must also match a number stored without one.
-				if ( strlen( $digits ) > 10 ) {
-					$rules['phones'][ substr( $digits, -10 ) ] = true;
-				}
-				$rules['phone_rules']++;
+				$rules['list'][] = array(
+					'source' => $source,
+					'kind'   => $kind,
+					'value'  => $value,
+				);
 			}
 		}
 
@@ -119,32 +135,42 @@ class STEM_Bans {
 	}
 
 	/**
-	 * @return string Why this customer is banned ('' when not banned).
+	 * @return int[] Indexes of every rule this customer matches (empty when not banned).
 	 */
 	public static function match( $email, $phone, array $rules ) {
+		$hits  = array();
 		$email = strtolower( trim( (string) $email ) );
+
 		if ( '' !== $email ) {
 			if ( isset( $rules['emails'][ $email ] ) ) {
-				return 'banned email';
+				$hits = array_merge( $hits, $rules['emails'][ $email ] );
 			}
-			if ( isset( $rules['stems'][ self::email_stem( $email ) ] ) ) {
-				return 'banned email (same address, different ending)';
+			$stem = self::email_stem( $email );
+			if ( isset( $rules['stems'][ $stem ] ) ) {
+				$hits = array_merge( $hits, $rules['stems'][ $stem ] );
 			}
 		}
 
 		if ( $rules['phones'] ) {
 			$digits = self::normalize_phone( $phone );
 			$length = strlen( $digits );
-			if ( $length >= self::MIN_PHONE_DIGITS ) {
-				// Compare the whole number, then its endings, so +989121234567 matches a rule saved as 09121234567.
-				for ( $take = $length; $take >= min( $length, 8 ); $take-- ) {
-					if ( isset( $rules['phones'][ substr( $digits, -$take ) ] ) ) {
-						return 'banned phone ' . $phone;
-					}
+			// Compare the whole number, then its endings (8 digits or more), so
+			// +989121234567 matches a rule saved as 09121234567 or 9121234567.
+			for ( $take = $length; $take >= 1 && $take >= min( $length, 8 ); $take-- ) {
+				$part = substr( $digits, -$take );
+				if ( isset( $rules['phones'][ $part ] ) ) {
+					$hits = array_merge( $hits, $rules['phones'][ $part ] );
 				}
 			}
 		}
 
-		return '';
+		return array_values( array_unique( $hits ) );
+	}
+
+	/**
+	 * Short text for one matched rule, e.g. "banned phone 09121234567".
+	 */
+	public static function describe( array $rule ) {
+		return strtolower( $rule['source'] ) . ' ' . $rule['kind'] . ' ' . $rule['value'];
 	}
 }
