@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Simyatech Email Marketing
  * Description:       Weekly newsletter for Bookly customers, sent through Brevo or the site's SMTP plugin. Includes issue editor, dry runs, test sends, scheduling, unsubscribe handling and logs.
- * Version:           0.0.1
+ * Version:           0.0.2
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            Simyatech
@@ -13,7 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'STEM_VERSION', '0.0.1' );
+define( 'STEM_VERSION', '0.0.2' );
 define( 'STEM_DB_VERSION', '2' );
 define( 'STEM_FILE', __FILE__ );
 define( 'STEM_DIR', plugin_dir_path( __FILE__ ) );
